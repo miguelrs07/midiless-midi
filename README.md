@@ -60,11 +60,11 @@ Here's a very basic midi player I made with the help of Tune Shark V3, an extens
 
 First we make a sequence that loads and loops through the notes, each note will be added to a queue that waits for each note to be played and stopped
 
-<img width="2634" height="2382" alt="block_12_22_2026-2_15_03 PM" src="https://github.com/user-attachments/assets/e73c5b48-77f3-40c7-84ea-9d60d454036a" />
+<img width="1317" height="1191" alt="block_12_22_2026-2_15_03 PM" src="https://github.com/user-attachments/assets/e73c5b48-77f3-40c7-84ea-9d60d454036a" />
 
 And then we make a sequence that runs through the queue lists to do the respective action
 
-<img width="1599" height="1583" alt="block_12_22_2026-2_15_48 PM" src="https://github.com/user-attachments/assets/a145e7da-07e5-4ed1-8191-d903a7823c96" />
+<img width="800" height="791" alt="block_12_22_2026-2_15_48 PM" src="https://github.com/user-attachments/assets/a145e7da-07e5-4ed1-8191-d903a7823c96" />
 
 This only uses [Tune Shark V3](https://github.com/TurboWarp/extensions/blob/master/extensions/SharkPool/Tune-Shark-V3.js), but you can get better and more efficient results by implementing the JSON capabilites of this plugin, and combining them with math extensions so that log2 can be applied directly
 
