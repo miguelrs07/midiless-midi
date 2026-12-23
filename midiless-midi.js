@@ -8,6 +8,7 @@
   if (!Scratch.extensions.unsandboxed) {
     throw new Error("Unsandbox pretty please!");
   }
+
   const Notas = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"]
   class ByteReader {
     constructor(u) {
@@ -55,8 +56,9 @@
     let trackCount = reader.read16()
     let division = reader.read16()
     if (headerLength > 6) reader.skip(headerLength-6)
+
     let TPQ = division || 480
-    let usPB = 500000
+    let rawbpms = []
     let rawNotes = []
 
     let finishNote = (inited, endTick) => {
@@ -96,9 +98,9 @@
           let mtype = reader.read8()
           let mlen = reader.readVarInt()
           let mend = Math.min(cEnd, reader.disp+mlen)
-          if (mtype === 0x51 && mlen === 3 && ctick === 0) {
+          if (mtype === 0x51 && mlen === 3) {
             let us = reader.read24()
-            if (us > 0) usPB = us
+            if (us > 0) rawbpms.push({ tick: ctick, mpb: us })
           } else if (mtype === 0x2f) {
             reader.disp = cEnd
             break
@@ -142,33 +144,70 @@
 
       reader.disp = cEnd
     }
-    let secPerTick = usPB/1e6/TPQ
 
-    let notes = rawNotes.map((note) => {
-        let startSeconds = note.startTick*secPerTick
-        let endSeconds = note.endTick*secPerTick
-        let pitchClass = ((note.noteNum%12)+12)%12
-        return {startSeconds,
-          endSeconds,
-          durationSeconds: Math.max(0, endSeconds - startSeconds),
-          startTicks: note.startTick,
-          endTicks: note.endTick,
-          durationTicks: Math.max(0, note.endTick - note.startTick),
-          noteNum: note.noteNum,
-          noteName: `${Notas[pitchClass]}${Math.floor(note.noteNum/12)-1}`,
-          frequencyHz: 440*Math.pow(2, (note.noteNum-69)/12),
-          velocity: note.velocity,
-          volumePercent: (note.velocity/127)*100,
-          channel: note.channel,
-          track: note.track
+    rawbpms.sort((a, b) => a.tick-b.tick)
+    let tomap = [{tick: 0, beat: 0, timeSeconds: 0, mpb: 500000, bpm: 120}]
+    for (let ev of rawbpms) {
+      let last = tomap[tomap.length-1]
+      if (ev.tick === last.tick) {
+        last.mpb = ev.mpb
+        last.bpm = 60000000/ev.mpb
+      } else {
+        let dtSeconds = (ev.tick - last.tick) * (last.mpb/1e6/TPQ)
+        tomap.push({
+          tick: ev.tick,
+          beat: ev.tick/TPQ,
+          timeSeconds: last.timeSeconds+dtSeconds,
+          mpb: ev.mpb,
+          bpm: 60000000/ev.mpb
+        })
+      }
+    }
+
+    let tickToSeconds = (tick) => {
+      let low = 0
+      let high = tomap.length-1
+      let idx = 0
+      while (low <= high) {
+        let mid = (low + high) >> 1
+        if (tomap[mid].tick <= tick) {
+          idx = mid
+          low = mid+1
+        } else {
+          high = mid-1
         }
-      }).sort((a, b) => a.startTicks - b.startTicks || a.track - b.track || a.noteNum - b.noteNum)
+      }
+      let seg = tomap[idx]
+      return seg.timeSeconds+((tick-seg.tick)*(seg.mpb/1e6/TPQ))
+    }
+
+    let notes = rawNotes.map((note) => {//12
+      let startSeconds = tickToSeconds(note.startTick)
+      let endSeconds = tickToSeconds(note.endTick)
+      let pitchClass = ((note.noteNum%12)+12)%12
+      return {
+        startSeconds,
+        endSeconds,
+        durationSeconds: Math.max(0, endSeconds-startSeconds),
+        startTicks: note.startTick,
+        endTicks: note.endTick,
+        durationTicks: Math.max(0, note.endTick-note.startTick),
+        noteNum: note.noteNum,
+        noteName: `${Notas[pitchClass]}${Math.floor(note.noteNum/12)-1}`,
+        frequencyHz: 440*Math.pow(2, (note.noteNum-69)/12),
+        velocity: note.velocity,
+        volumePercent: (note.velocity/127)*100,
+        channel: note.channel,
+        track: note.track
+      }
+    }).sort((a, b) => a.startTicks - b.startTicks || a.track - b.track || a.noteNum - b.noteNum)
 
     return {
       format,
       trackCount,
       TPQ,
-      bpm: 60000000/usPB,
+      bpm: tomap[0].bpm,
+      tomap,
       durationSeconds: notes.reduce((max, n) => Math.max(max, n.endSeconds), 0),
       notes
     }
@@ -179,26 +218,47 @@
       this.resetData()
     }
     resetData() {
-      //Default stuff
+      //Default stuffx2
       this.midiData = {
         format: 0,
         trackCount: 0,
         TPQ: 480,
         bpm: 120,
+        tomap: [{tick: 0, beat: 0, timeSeconds: 0, mpb: 500000, bpm: 120}],
         durationSeconds: 0,
         notes: []
       }
     }
+
     toInternalIndex(userIndex) {
       let numeric = Math.floor(Number(userIndex))
       if (!Number.isFinite(numeric)) {
-        return -1
+        return (-1) //indv
       }
       return numeric-1
     }
 
     toUserIndex(internalIndex) {
       return internalIndex+1
+    }
+
+    findTempoIndexAtTime(timeSeconds) {
+      let tomap = this.midiData.tomap
+      if (!tomap || tomap.length === 0) return -1
+
+      let low = 0
+      let high = tomap.length-1
+      let idx = 0
+      while (low <= high) {
+        let mid = (low + high) >> 1
+        if (tomap[mid].timeSeconds <= timeSeconds) {
+          idx = mid
+          low = mid+1
+        } else {
+          high = mid-1
+        }
+      }
+      return idx
     }
 
     getInfo() {
@@ -250,7 +310,46 @@
             blockType: Scratch.BlockType.REPORTER,
             text: "MIDI Tempo"
           },
-
+          {
+            opcode: "getbpmAt",
+            blockType: Scratch.BlockType.REPORTER,
+            text: "MIDI Tempo at [timeSeconds]s",
+            arguments: {
+              timeSeconds: {type: Scratch.ArgumentType.NUMBER, defaultValue: 0}
+            }
+          },
+          {blockType: Scratch.BlockType.LABEL, text: "Tempo Map"},
+          {
+            opcode: "getbpmCount",
+            blockType: Scratch.BlockType.REPORTER,
+            text: "total tempo entries"
+          },
+          {
+            opcode: "getbpmProperty",
+            blockType: Scratch.BlockType.REPORTER,
+            text: "[propertyName] of tempo [tempoIndex]",
+            arguments: {
+              propertyName: {
+                type: Scratch.ArgumentType.STRING,
+                menu: "tempoPropertyMenu",
+                defaultValue: "bpm"
+              },
+              tempoIndex: {type: Scratch.ArgumentType.NUMBER, defaultValue: 1}
+            }
+          },
+          {
+            opcode: "getbpmIndex",
+            blockType: Scratch.BlockType.REPORTER,
+            text: "Tempo index at [timeSeconds]s",
+            arguments: {
+              timeSeconds: {type: Scratch.ArgumentType.NUMBER, defaultValue: 0}
+            }
+          },
+          {
+            opcode: "getbpmJson",
+            blockType: Scratch.BlockType.REPORTER,
+            text: "Tempo map as JSON"
+          },
           {blockType: Scratch.BlockType.LABEL, text: "Note Data"},
           {
             opcode: "getNoteProperty",
@@ -307,6 +406,17 @@
               "channel",
               "track"
             ]
+          },
+          
+          tempoPropertyMenu: {
+            acceptReporters: true,
+            items: [
+              "bpm",
+              "timeSeconds",
+              "tick",
+              "beat",
+              "mpb"
+            ]
           }
         }
       }
@@ -317,7 +427,6 @@
         console.warn("Undefined?")
         return
       }
-
       return new Promise((r) => {
         let input = Object.assign(document.createElement("input"),
         {
@@ -378,6 +487,29 @@
 
     getbpm() {
       return this.midiData.bpm
+    }
+
+    getbpmAt(args) {
+      let idx = this.findTempoIndexAtTime(Scratch.Cast.toNumber(args.timeSeconds))
+      return idx === -1 ? this.midiData.bpm : this.midiData.tomap[idx].bpm
+    }
+    getbpmCount() {
+      return this.midiData.tomap.length
+    }
+
+    getbpmProperty(args) {
+      let entry = this.midiData.tomap[this.toInternalIndex(Scratch.Cast.toNumber(args.tempoIndex))]
+      let prop = Scratch.Cast.toString(args.propertyName)
+      return entry && Object.prototype.hasOwnProperty.call(entry, prop) ? entry[prop] : ""
+    }
+
+    getbpmIndex(args) {
+      let idx = this.findTempoIndexAtTime(Scratch.Cast.toNumber(args.timeSeconds))
+      return idx === -1 ? 0 : this.toUserIndex(idx)
+    }
+
+    getbpmJson() {
+      return JSON.stringify(this.midiData.tomap)
     }
 
     getNoteProperty(args) {
